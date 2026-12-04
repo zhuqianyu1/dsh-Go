@@ -1,0 +1,16 @@
+name: runner probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Who am I
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          ls /Applications | grep -i xcode || true
