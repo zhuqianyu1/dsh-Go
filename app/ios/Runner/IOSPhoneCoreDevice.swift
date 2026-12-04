@@ -88,6 +88,17 @@ final class IOSPhoneCoreDevice: NSObject {
   }
 
   static let shared = IOSPhoneCoreDevice()
+
+  /// Default route used when the build does not override it: the LocalDevVPN
+  /// interface. `DSHPhoneRemotePairingHost` in Info.plist moves it; the fallback
+  /// stays put so the existing tests and the upstream default are unaffected.
+  static let defaultHost = "10.7.0.1"
+
+  static func configuredHost() -> String {
+    guard let raw = Bundle.main.object(forInfoDictionaryKey: "DSHPhoneRemotePairingHost") as? String,
+      !raw.isEmpty else { return defaultHost }
+    return raw
+  }
   private static var eventCallbacks: [String: EventSink] = [:]
   private static var resultCallbacks: [String: ResultSink] = [:]
 
@@ -128,6 +139,7 @@ final class IOSPhoneCoreDevice: NSObject {
   private let pairing: IOSPhonePairingStore
   private let cache: IOSPhoneDDICache
   private let port: () async -> UInt16
+  private let host: () -> String
   private let now: () -> Date
   private let stopNow: () -> TimeInterval?
   private let foreground: () -> Bool
@@ -147,15 +159,17 @@ final class IOSPhoneCoreDevice: NSObject {
           return value.flatMap(UInt16.init(exactly:)) ?? 0
         }
         return await PhoneRemotePairingPort.resolve()
-      })
+      },
+      host: { IOSPhoneCoreDevice.configuredHost() })
   }
 
   init(native: NativeClient?, pairing: IOSPhonePairingStore, cache: IOSPhoneDDICache,
        port: @escaping () async -> UInt16, now: @escaping () -> Date = Date.init,
+       host: @escaping () -> String = { IOSPhoneCoreDevice.defaultHost },
        stopNow: @escaping () -> TimeInterval? = IOSPhoneContinuousTime.now,
        foreground: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
        notifications: NotificationCenter = .default) {
-    self.native = native; self.pairing = pairing; self.cache = cache; self.port = port; self.now = now
+    self.native = native; self.pairing = pairing; self.cache = cache; self.port = port; self.host = host; self.now = now
     self.stopNow = stopNow; self.foreground = foreground; self.notifications = notifications
     self.applicationActive = foreground()
     super.init()
@@ -397,7 +411,7 @@ final class IOSPhoneCoreDevice: NSObject {
       }
       do {
         let configuration: [String: Any] = [
-          "runId": run.id, "host": "10.7.0.1", "port": servicePort,
+          "runId": run.id, "host": self.host(), "port": servicePort,
           "allowDDIMount": allowDDIMount,
           "ddiCache": self.cache.nativeConfiguration(),
         ]
