@@ -138,6 +138,7 @@ impl PairingInput {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PairingWire {
     public_key: SecretData,
     private_key: SecretData,
@@ -147,6 +148,11 @@ struct PairingWire {
     /// `peer_alt_irk` is the same IRK under pymobiledevice3's naming.
     #[serde(alias = "peer_alt_irk")]
     alt_irk: Option<SecretData>,
+    /// Declared so pymobiledevice3's 527 schema stays a known shape: its presence
+    /// must not be what makes an otherwise valid record fail.
+    #[serde(default)]
+    #[allow(dead_code)]
+    remote_unlock_host_key: Option<SecretString>,
 }
 fn validate(bytes: &[u8]) -> Result<PairingRecord, Failure> {
     #[cfg(test)] VALIDATIONS.with(|count| count.set(count.get() + 1));
@@ -371,8 +377,9 @@ mod tests {
             ("alt_irk", plist::Value::Data(vec![0; 17])),
             ("private_key", plist::Value::Data(vec![0; 31])),
             ("private_key", plist::Value::Data(vec![1; 32])),
-            // Unknown fields are tolerated by design now: pymobiledevice3's 527
-            // schema carries `remote_unlock_host_key` alongside `peer_alt_irk`.
+            // Unknown fields still fail: only `peer_alt_irk` (aliased) and
+            // `remote_unlock_host_key` (declared) were added to the known shape.
+            ("HostID", "not-a-remote-pairing-record".into()),
         ] {
             assert!(PairingInput::parse(Some(STANDARD.encode(changed(field, value)).into()), None).is_none(), "{field}");
         }
