@@ -5,7 +5,7 @@
 	<key>DSHCompanionAccessGroup</key>
 	<string>$(AppIdentifierPrefix)io.github.ccch1mneyyy.dshgo.dev.companion-widget</string>
 	<key>DSHPhoneRemotePairingHost</key>
-	<string>10.231.87.141</string>
+	<string>127.0.0.1</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
