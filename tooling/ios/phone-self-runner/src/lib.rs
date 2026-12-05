@@ -91,6 +91,19 @@ impl From<ByteConfigWire> for ConfigWire {
     }
 }
 
+/// Hosts the runner may dial directly: loopback, the established LocalDevVPN
+/// route, and the private ranges a device can reach itself on over Wi-Fi
+/// (10/8, 172.16/12, 192.168/16) or link-local (169.254/16).
+pub(crate) fn is_private_host(host: IpAddr, raw: &str) -> bool {
+    if host.is_loopback() || raw == "10.7.0.1" {
+        return true;
+    }
+    match host {
+        IpAddr::V4(address) => address.is_private() || address.is_link_local(),
+        IpAddr::V6(_) => false,
+    }
+}
+
 struct Config {
     run_id: String,
     pairing: Option<pairing::PairingInput>,
@@ -123,7 +136,7 @@ impl Config {
 
     fn from_wire(value: ConfigWire, pairing_bytes: Option<&[u8]>) -> Option<Self> {
         let host: IpAddr = value.host.parse().ok()?;
-        let self_route = host.is_loopback() || value.host == "10.7.0.1";
+        let self_route = is_private_host(host, &value.host);
         let bundle = |value: &str| {
             !value.is_empty()
                 && value.len() <= 255
@@ -636,6 +649,27 @@ mod tests {
         let mut value = config();
         value.as_object_mut().unwrap().remove("pairingFile");
         serde_json::to_vec(&value).unwrap()
+    }
+    #[test]
+    fn w32_self_route_accepts_private_and_rejects_public() {
+        for host in ["127.0.0.1", "::1", "10.7.0.1", "10.231.87.141",
+            "172.16.0.1", "172.31.255.254", "192.168.1.20", "169.254.3.4"] {
+            let address: IpAddr = host.parse().unwrap();
+            assert!(is_private_host(address, host), "{host}");
+        }
+        for host in ["8.8.8.8", "172.32.0.1", "192.169.0.1", "1.1.1.1", "224.0.0.1"] {
+            let address: IpAddr = host.parse().unwrap();
+            assert!(!is_private_host(address, host), "{host}");
+        }
+    }
+    #[test]
+    fn w32_config_accepts_527_pairing_over_a_private_host() {
+        let mut value = config();
+        value.as_object_mut().unwrap().remove("pairingFile");
+        value["pairingBase64"] = STANDARD.encode(pairing::fixture_527()).into();
+        value["host"] = "10.231.87.141".into();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        assert!(Config::parse(&bytes).is_some());
     }
     extern "C" fn stop_byte_start(run_id: *const c_char, kind: i32, payload: *const c_char) {
         if kind == 0 {

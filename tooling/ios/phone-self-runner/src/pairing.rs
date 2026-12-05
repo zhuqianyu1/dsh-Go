@@ -138,11 +138,14 @@ impl PairingInput {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PairingWire {
     public_key: SecretData,
     private_key: SecretData,
-    identifier: SecretString,
+    /// Optional: pymobiledevice3's record carries no identifier. When present it
+    /// is validated as before; when absent it is stored empty.
+    identifier: Option<SecretString>,
+    /// `peer_alt_irk` is the same IRK under pymobiledevice3's naming.
+    #[serde(alias = "peer_alt_irk")]
     alt_irk: Option<SecretData>,
 }
 fn validate(bytes: &[u8]) -> Result<PairingRecord, Failure> {
@@ -154,8 +157,12 @@ fn validate(bytes: &[u8]) -> Result<PairingRecord, Failure> {
     // before building a recursive generic Value. The upstream parser alone
     // accepts unbounded identifiers and arbitrary alt_irk lengths.
     let mut value: PairingWire = plist::from_bytes(bytes).map_err(|_| PAIRING)?;
-    if value.private_key.0.len() != 32 || value.public_key.0.len() != 32
-        || value.identifier.0.is_empty() || value.identifier.0.len() > 128 || value.identifier.0.contains('\0') {
+    if value.private_key.0.len() != 32 || value.public_key.0.len() != 32 {
+        return Err(PAIRING);
+    }
+    if value.identifier.as_ref().is_some_and(|identifier| {
+        identifier.0.is_empty() || identifier.0.len() > 128 || identifier.0.contains('\0')
+    }) {
         return Err(PAIRING);
     }
     if value.alt_irk.as_ref().is_some_and(|value| value.0.len() != 16) {
@@ -165,7 +172,7 @@ fn validate(bytes: &[u8]) -> Result<PairingRecord, Failure> {
     let record = PairingRecord(RpPairingFile {
         e_private_key: private.into(),
         e_public_key: value.public_key.0.as_slice().try_into().map_err(|_| PAIRING)?,
-        identifier: std::mem::take(&mut *value.identifier.0),
+        identifier: value.identifier.as_mut().map(|identifier| std::mem::take(&mut *identifier.0)).unwrap_or_default(),
         alt_irk: value.alt_irk.as_mut().map(|value| std::mem::take(&mut *value.0)),
     });
     fn requires_zeroize_on_drop<T: ZeroizeOnDrop>(_: &T) {}
@@ -189,12 +196,38 @@ pub(crate) fn take_clear_events() -> Vec<(&'static str, bool)> {
     CLEARS.with(|events| std::mem::take(&mut *events.borrow_mut()))
 }
 
+/// A pairing record shaped like pymobiledevice3's 527-byte output: no
+/// `identifier`, the IRK under `peer_alt_irk`, and a `remote_unlock_host_key`
+/// this parser does not use. Shared so both ABIs are tested against one shape.
+#[cfg(test)]
+pub(crate) fn fixture_527() -> Vec<u8> {
+    let generated = idevice::remote_pairing::RpPairingFile::generate("dsh-fixture-527.invalid");
+    let mut value: plist::Value = plist::from_bytes(&generated.to_bytes()).unwrap();
+    let record = value.as_dictionary_mut().unwrap();
+    let _ = record.remove("identifier");
+    let _ = record.remove("alt_irk");
+    record.insert("peer_alt_irk".into(), plist::Value::Data(vec![7u8; 16]));
+    record.insert("remote_unlock_host_key".into(),
+        plist::Value::String(base64::engine::general_purpose::STANDARD.encode([9u8; 32])));
+    let mut bytes = Vec::new();
+    plist::to_writer_xml(&mut bytes, &value).unwrap();
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn bytes() -> Vec<u8> {
         RpPairingFile::generate("dsh-portable-test.invalid").to_bytes()
+    }
+
+    #[test]
+    fn w32_pairing_accepts_527_schema() {
+        let parsed = PairingInput::from_bytes(&fixture_527()).expect("527-schema record parses");
+        let PairingInput::Memory(record) = parsed else { panic!("expected an in-memory record") };
+        assert!(record.identifier.is_empty(), "an absent identifier is stored empty");
+        assert_eq!(record.alt_irk.as_deref(), Some(&[7u8; 16][..]), "peer_alt_irk feeds alt_irk");
     }
 
     struct LegacyFixture(std::path::PathBuf);
@@ -338,7 +371,8 @@ mod tests {
             ("alt_irk", plist::Value::Data(vec![0; 17])),
             ("private_key", plist::Value::Data(vec![0; 31])),
             ("private_key", plist::Value::Data(vec![1; 32])),
-            ("HostID", "not-a-remote-pairing-record".into()),
+            // Unknown fields are tolerated by design now: pymobiledevice3's 527
+            // schema carries `remote_unlock_host_key` alongside `peer_alt_irk`.
         ] {
             assert!(PairingInput::parse(Some(STANDARD.encode(changed(field, value)).into()), None).is_none(), "{field}");
         }

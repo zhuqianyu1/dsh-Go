@@ -116,7 +116,7 @@ impl Config {
     fn from_wire(wire: ConfigWire, pairing_bytes: Option<&[u8]>) -> Option<Self> {
         let host: std::net::IpAddr = wire.host.parse().ok()?;
         if uuid::Uuid::parse_str(&wire.run_id).is_err() || wire.run_id.contains('\0')
-            || !(host.is_loopback() || wire.host == "10.7.0.1") || wire.port == 0
+            || !crate::is_private_host(host, &wire.host) || wire.port == 0
             || wire.ddi_cache.as_ref().is_some_and(|cache| !cache.valid()) {
             return None;
         }
@@ -1044,6 +1044,29 @@ mod tests {
     }
     fn byte_config() -> Vec<u8> {
         serde_json::to_vec(&json!({"runId":RUN_ID,"host":"10.7.0.1","port":49152})).unwrap()
+    }
+    #[test]
+    fn w32_self_route_matches_the_xctest_route() {
+        for host in ["127.0.0.1", "::1", "10.7.0.1", "10.231.87.141",
+            "172.16.0.1", "172.31.255.254", "192.168.1.20", "169.254.3.4"] {
+            let address: std::net::IpAddr = host.parse().unwrap();
+            assert!(crate::is_private_host(address, host), "{host}");
+        }
+        for host in ["8.8.8.8", "172.32.0.1", "192.169.0.1", "1.1.1.1"] {
+            let address: std::net::IpAddr = host.parse().unwrap();
+            assert!(!crate::is_private_host(address, host), "{host}");
+        }
+    }
+    #[test]
+    fn w32_config_accepts_527_pairing_over_a_private_host() {
+        use base64::Engine as _;
+        let mut value: Value = serde_json::from_slice(&config()).unwrap();
+        value.as_object_mut().unwrap().remove("pairingFile");
+        value["pairingBase64"] =
+            base64::engine::general_purpose::STANDARD.encode(pairing::fixture_527()).into();
+        value["host"] = "10.231.87.141".into();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        assert!(Config::parse(&bytes).is_some());
     }
     extern "C" fn stop_byte_start(handle: u64, run_id: *const c_char, kind: i32, json: *const c_char) {
         if kind == 0 { dsh_phone_core_stop(handle); }
