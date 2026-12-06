@@ -101,10 +101,9 @@ final class IOSPhoneCoreDevice: NSObject {
   }
 
   /// Self-use builds keep one tunnel for the engine instead of one per task.
-  /// Off by default so every existing test and behaviour is unchanged.
-  var keepTunnelAcrossTasks: Bool = {
-    (Bundle.main.object(forInfoDictionaryKey: "DSHPhoneKeepTunnelAcrossTasks") as? Bool) ?? false
-  }()
+  /// Off by default: the production singleton turns it on from Info.plist, so a
+  /// unit test hosted in the app cannot inherit the build setting by accident.
+  var keepTunnelAcrossTasks = false
 
   /// Upper bound for a taken-over tunnel. The task grant normally expires first,
   /// and that path still stops the tunnel outright.
@@ -171,6 +170,8 @@ final class IOSPhoneCoreDevice: NSObject {
         return await PhoneRemotePairingPort.resolve()
       },
       host: { IOSPhoneCoreDevice.configuredHost() })
+    keepTunnelAcrossTasks =
+      (Bundle.main.object(forInfoDictionaryKey: "DSHPhoneKeepTunnelAcrossTasks") as? Bool) ?? false
   }
 
   init(native: NativeClient?, pairing: IOSPhonePairingStore, cache: IOSPhoneDDICache,
