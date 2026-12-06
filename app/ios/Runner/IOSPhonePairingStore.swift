@@ -28,15 +28,23 @@ enum IOSPhonePairingRecord {
       let dictionary = value as? [String: Any],
       let privateKey = dictionary["private_key"] as? Data, privateKey.count == 32,
       let publicKey = dictionary["public_key"] as? Data, publicKey.count == 32,
-      let identifier = dictionary["identifier"] as? String,
-      !identifier.isEmpty, identifier.utf8.count <= 128,
-      identifier.utf8.allSatisfy({ (0x20...0x7e).contains($0) }),
       let signingKey = try? Curve25519.Signing.PrivateKey(rawRepresentation: privateKey),
       signingKey.publicKey.rawRepresentation == publicKey else { throw IOSPhonePairingError.invalid }
+    // pymobiledevice3 的记录没有 identifier：用公钥派生一个稳定值，而不是整份拒绝。
+    let identifier: String
+    if let raw = dictionary["identifier"] as? String {
+      identifier = raw
+    } else {
+      identifier = publicKey.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+    guard !identifier.isEmpty, identifier.utf8.count <= 128,
+      identifier.utf8.allSatisfy({ (0x20...0x7e).contains($0) })
+    else { throw IOSPhonePairingError.invalid }
     var canonical: [String: Any] = [
       "private_key": privateKey, "public_key": publicKey, "identifier": identifier,
     ]
-    if let value = dictionary["alt_irk"] {
+    for name in ["alt_irk", "peer_alt_irk"] {
+      guard let value = dictionary[name] else { continue }
       guard let irk = value as? Data, irk.count == 16 else { throw IOSPhonePairingError.invalid }
       canonical["alt_irk"] = irk
     }

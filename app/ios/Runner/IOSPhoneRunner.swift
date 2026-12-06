@@ -7,7 +7,7 @@ import UserNotifications
 /// uncertainty after any dispatch never authorizes switching routes or replay.
 @MainActor
 final class IOSPhoneRunner {
-  private static let group = "group.io.github.ccch1mneyyy.dshgo"
+  private static let group = "group.io.github.ccch1mneyyy.dshgo.dev"
   private static let missing =
     "手机操控没有运行，所以这一步没有执行。请告诉用户：先在 Mac 上运行 tooling/ios/phone-runner.sh，让手机操控的测试进程跑起来，再重试。不要自动反复重试。"
   static let coreStopUnconfirmed =
@@ -51,19 +51,24 @@ final class IOSPhoneRunner {
 
   /// The run is over, and what the user granted was for it.
   func retire() {
-    finish()
+    finish(reason: .engineExit)
   }
 
-  func finish() {
+  func finish(reason: RetireReason = .taskEnd) {
     consent.retire()
     taskOwner = nil
-    retireConnection(ownerID: selfOwnerID)
+    retireConnection(ownerID: selfOwnerID, reason: reason)
   }
 
   /// An invocation refusal closes only this connection and its observations. It does
   /// not revoke or renew a still-valid task grant. A late refusal has no power
   /// over a newer invocation, even within the same engine/session tuple.
-  private func retireConnection(ownerID: String, invocationID: UUID? = nil) {
+  /// Why a connection is being retired. Only a task hand-over may keep the
+  /// tunnel; authorization loss and engine exit must release the native handle.
+  enum RetireReason { case taskEnd, authorization, engineExit }
+
+  private func retireConnection(ownerID: String, invocationID: UUID? = nil,
+                                reason: RetireReason = .authorization) {
     guard selfOwnerID == ownerID else { return }
     if let invocationID, self.invocationID != invocationID { return }
     selfOwnerID = UUID().uuidString; self.invocationID = UUID()
@@ -74,7 +79,9 @@ final class IOSPhoneRunner {
     // Rotate local identities before either backend's synchronous status
     // callback can reenter. Never use an unowned stop for settings preflight.
     selfRunner.stop(ownerID: ownerID)
-    core.stop(ownerID: ownerID)
+    if reason != .taskEnd || !core.keepTunnelAcrossTasks {
+      core.stop(ownerID: ownerID)
+    }
   }
 
   /// Only the already-authorized runner may return to this app; never launch a
@@ -137,7 +144,7 @@ final class IOSPhoneRunner {
       // A different conversation cannot inherit either backend's observations,
       // the previous grant, or its native owner, even when the helper endpoint
       // remains available. This does not cancel the newly claimed bridge call.
-      finish()
+      finish(reason: .taskEnd)
       taskOwner = incomingOwner
     }
     let invocationID = UUID(); self.invocationID = invocationID
@@ -215,7 +222,8 @@ final class IOSPhoneRunner {
         do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return .failure(IOSPhoneSelfRunnerError.cancelled.message) }
       }
       guard live(), selfRunner.mayUseMacFallback else { return .failure(IOSPhoneSelfRunnerError.faulted.message) }
-      let prepared = await core.prepare(ownerID: ownerID, current: live)
+      let keepWindow = max(0, min(IOSPhoneCoreDevice.defaultKeepWindow, consent.remainingSeconds))
+      let prepared = await core.prepare(ownerID: ownerID, keepWindow: keepWindow, current: live)
       guard live(), consent.isGranted else { core.stop(ownerID: ownerID); return .failure(IOSPhoneSelfRunnerError.cancelled.message) }
       switch prepared {
       case .success(let capabilities):

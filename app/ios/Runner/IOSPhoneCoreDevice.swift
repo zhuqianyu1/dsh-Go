@@ -88,6 +88,27 @@ final class IOSPhoneCoreDevice: NSObject {
   }
 
   static let shared = IOSPhoneCoreDevice()
+
+  /// Default route used when the build does not override it: the LocalDevVPN
+  /// interface. `DSHPhoneRemotePairingHost` in Info.plist moves it; the fallback
+  /// stays put so the existing tests and the upstream default are unaffected.
+  static let defaultHost = "10.7.0.1"
+
+  static func configuredHost() -> String {
+    guard let raw = Bundle.main.object(forInfoDictionaryKey: "DSHPhoneRemotePairingHost") as? String,
+      !raw.isEmpty else { return defaultHost }
+    return raw
+  }
+
+  /// Self-use builds keep one tunnel for the engine instead of one per task.
+  /// Off by default so every existing test and behaviour is unchanged.
+  var keepTunnelAcrossTasks: Bool = {
+    (Bundle.main.object(forInfoDictionaryKey: "DSHPhoneKeepTunnelAcrossTasks") as? Bool) ?? false
+  }()
+
+  /// Upper bound for a taken-over tunnel. The task grant normally expires first,
+  /// and that path still stops the tunnel outright.
+  static let defaultKeepWindow: TimeInterval = 30 * 60
   private static var eventCallbacks: [String: EventSink] = [:]
   private static var resultCallbacks: [String: ResultSink] = [:]
 
@@ -102,9 +123,9 @@ final class IOSPhoneCoreDevice: NSObject {
 
   private final class Run {
     let id = UUID().uuidString.lowercased()
-    let ownerID: String
+    var ownerID: String
     let pairingGeneration: UUID
-    let deadline: Date
+    var deadline: Date
     var handle: UInt64 = 0
     var capabilities: [String: Bool]?
     var checks: [String: Bool] = [:]
@@ -128,6 +149,7 @@ final class IOSPhoneCoreDevice: NSObject {
   private let pairing: IOSPhonePairingStore
   private let cache: IOSPhoneDDICache
   private let port: () async -> UInt16
+  private let host: () -> String
   private let now: () -> Date
   private let stopNow: () -> TimeInterval?
   private let foreground: () -> Bool
@@ -147,15 +169,18 @@ final class IOSPhoneCoreDevice: NSObject {
           return value.flatMap(UInt16.init(exactly:)) ?? 0
         }
         return await PhoneRemotePairingPort.resolve()
-      })
+      },
+      host: { IOSPhoneCoreDevice.configuredHost() })
   }
 
   init(native: NativeClient?, pairing: IOSPhonePairingStore, cache: IOSPhoneDDICache,
        port: @escaping () async -> UInt16, now: @escaping () -> Date = Date.init,
+       host: @escaping () -> String = { IOSPhoneCoreDevice.defaultHost },
        stopNow: @escaping () -> TimeInterval? = IOSPhoneContinuousTime.now,
        foreground: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
        notifications: NotificationCenter = .default) {
-    self.native = native; self.pairing = pairing; self.cache = cache; self.port = port; self.now = now
+    self.native = native; self.pairing = pairing; self.cache = cache; self.port = port
+    self.host = host; self.now = now
     self.stopNow = stopNow; self.foreground = foreground; self.notifications = notifications
     self.applicationActive = foreground()
     super.init()
@@ -198,6 +223,7 @@ final class IOSPhoneCoreDevice: NSObject {
   }
 
   func prepare(ownerID: String, allowDDIMount: Bool = false,
+               keepWindow: TimeInterval = IOSPhoneCoreDevice.defaultKeepWindow,
                current: () -> Bool) async -> Result<[String: Bool], IOSPhoneCoreFailure> {
     guard native != nil else { return .failure(.init(code: "ERR_PHONE_NATIVE_UNAVAILABLE")) }
     guard pairing.hasRecord else { return .failure(.init(code: "ERR_PHONE_PAIRING_REQUIRED")) }
@@ -216,7 +242,18 @@ final class IOSPhoneCoreDevice: NSObject {
       } else if let run = active {
         if run.faulted { return .failure(.init(code: "ERR_PHONE_STOP_UNCONFIRMED")) }
         if run.terminal { active = nil; continue }
-        if run.ownerID != ownerID || run.pairingGeneration != pairing.generation { stop(run) }
+        if run.pairingGeneration != pairing.generation {
+          stop(run)                       // 配对变了，隧道必须重建
+        } else if run.ownerID != ownerID {
+          if keepTunnelAcrossTasks, run.pending == nil, !run.stopping {
+            // 只是换了任务：接管同一条隧道，续期并交出新 owner。
+            run.ownerID = ownerID
+            run.deadline = now().addingTimeInterval(keepWindow)
+            run.failure = nil
+          } else {
+            stop(run)
+          }
+        }
         if run.stopping {
           if expireStopIfNeeded(run) || run.faulted {
             return .failure(.init(code: "ERR_PHONE_STOP_UNCONFIRMED"))
@@ -397,7 +434,7 @@ final class IOSPhoneCoreDevice: NSObject {
       }
       do {
         let configuration: [String: Any] = [
-          "runId": run.id, "host": "10.7.0.1", "port": servicePort,
+          "runId": run.id, "host": self.host(), "port": servicePort,
           "allowDDIMount": allowDDIMount,
           "ddiCache": self.cache.nativeConfiguration(),
         ]

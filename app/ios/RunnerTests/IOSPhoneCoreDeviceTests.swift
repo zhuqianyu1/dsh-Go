@@ -265,6 +265,54 @@ final class IOSPhoneCoreDeviceTests: XCTestCase {
     XCTAssertEqual(native.launches.count, 1)
   }
 
+  func testKeepTunnelAcrossTasksTakesOverWithoutStopping() async throws {
+    let value = try await readyFixture()
+    value.owner.keepTunnelAcrossTasks = true
+    let result = await bounded(Task { await value.owner.prepare(ownerID: "owner-b", current: { true }) })
+    XCTAssertEqual(try result.get(), ["screenshot": true, "tap": true])
+    XCTAssertTrue(value.native.stops.isEmpty, "a taken-over tunnel must not be stopped")
+    XCTAssertEqual(value.native.launches.count, 1, "the tunnel is reused, not rebuilt")
+    XCTAssertNotNil(value.owner.currentRunID(ownerID: "owner-b"))
+    XCTAssertNil(value.owner.currentRunID(ownerID: "owner-a"), "the previous owner lost the run")
+    value.owner.stop(ownerID: "owner-b")
+  }
+
+  func testTakenOverTunnelRejectsThePreviousOwner() async throws {
+    let value = try await readyFixture()
+    value.owner.keepTunnelAcrossTasks = true
+    let prepared = await bounded(Task { await value.owner.prepare(ownerID: "owner-b", current: { true }) })
+    XCTAssertNoThrow(try prepared.get())
+    value.owner.stop(ownerID: "owner-a")
+    XCTAssertTrue(value.native.stops.isEmpty, "the previous owner cannot stop a taken-over tunnel")
+    XCTAssertTrue(value.owner.isReady)
+    value.owner.stop(ownerID: "owner-b")
+  }
+
+  func testKeepTunnelAcrossTasksStillStopsWhileARequestIsPending() async throws {
+    let value = try await readyFixture()
+    value.owner.keepTunnelAcrossTasks = true
+    let first = Task { await value.owner.request(["op": "tap"], ownerID: "owner-a", current: { true }) }
+    defer { first.cancel() }
+    try await wait { !value.native.requests.isEmpty }
+    let next = Task { await value.owner.prepare(ownerID: "owner-b", current: { true }) }
+    defer { next.cancel() }
+    try await wait { value.native.stops == [101] }
+  }
+
+  func testPairingGenerationChangeAlwaysRebuildsEvenWithKeepTunnel() async throws {
+    let value = try await readyFixture()
+    let native = value.native
+    value.owner.keepTunnelAcrossTasks = true
+    try value.pairing.replace(syntheticRecord(), storage: .session)
+    let next = Task { await value.owner.prepare(ownerID: "owner-b", current: { true }) }
+    defer { next.cancel() }
+    try await wait { native.stops == [101] }
+    XCTAssertEqual(native.launches.count, 1)
+    native.launches[0].ready()
+    native.launches[0].stopped()
+    try await wait { native.launches.count == 2 }
+  }
+
   func testNewOwnerWaitsForCleanupAndRetiredRunCannotReplaceItsCapabilities() async throws {
     let value = try await readyFixture()
     let native = value.native

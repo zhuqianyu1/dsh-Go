@@ -102,7 +102,13 @@ final class IOSPhoneSelfRunner {
   private let pairingAvailable: (() -> Bool)?
   private let runnerBundleId: String
   private let targetBundleId: String
+  /// Default route used when the build does not override it: the LocalDevVPN
+  /// interface. A build may point this elsewhere with `DSHPhoneRemotePairingHost`
+  /// in Info.plist; the fallback stays put so the existing tests are unaffected.
+  static let defaultHost = "10.7.0.1"
+
   private let configuredPort: UInt16?
+  private let configuredHost: String
   private let configurationValid: Bool
   private let startupTimeout: TimeInterval
   private let stopTimeout: TimeInterval
@@ -119,11 +125,14 @@ final class IOSPhoneSelfRunner {
     let rawPort = bundle.object(forInfoDictionaryKey: "DSHPhoneRemotePairingPort")
     let number = (rawPort as? NSNumber)?.intValue ?? (rawPort as? String).flatMap(Int.init)
     let validPort = rawPort == nil || number.map { (1...65535).contains($0) } == true
+    let configuredHost = (bundle.object(forInfoDictionaryKey: "DSHPhoneRemotePairingHost") as? String)
+      .flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultHost
     let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
     self.init(native: Self.makeNativeClient(), pairingURL: documents.appendingPathComponent("pairingFile.plist"),
       runnerBundleId: runner, targetBundleId: target,
       configuredPort: number.flatMap(UInt16.init(exactly:)), configurationValid: validPort,
+      configuredHost: configuredHost,
       pairingData: { try IOSPhonePairingStore.shared.load() },
       pairingAvailable: { IOSPhonePairingStore.shared.hasRecord })
   }
@@ -131,6 +140,7 @@ final class IOSPhoneSelfRunner {
   /// Internal test seam: the production client is nil unless the build opted in.
   init(native: NativeClient?, pairingURL: URL, runnerBundleId: String, targetBundleId: String,
        configuredPort: UInt16? = nil, configurationValid: Bool = true,
+       configuredHost: String = IOSPhoneSelfRunner.defaultHost,
        startupTimeout: TimeInterval = 95, stopTimeout: TimeInterval = 12,
        resolvePort: @escaping () async -> UInt16 = { await PhoneRemotePairingPort.resolve() },
        now: @escaping () -> Date = Date.init, pairingData: (() throws -> Data)? = nil,
@@ -142,6 +152,7 @@ final class IOSPhoneSelfRunner {
     self.runnerBundleId = runnerBundleId
     self.targetBundleId = targetBundleId
     self.configuredPort = configuredPort
+    self.configuredHost = configuredHost
     self.configurationValid = configurationValid
     self.startupTimeout = startupTimeout
     self.stopTimeout = stopTimeout
@@ -267,7 +278,7 @@ final class IOSPhoneSelfRunner {
       guard self.now() < run.deadline else { self.stop(run, reason: .timedOut); return }
       do {
         let config = Configuration(runId: run.id, pairingFile: self.pairingData == nil ? self.pairingURL.path : nil,
-          host: "10.7.0.1", port: port, runnerBundleId: self.runnerBundleId,
+          host: self.configuredHost, port: port, runnerBundleId: self.runnerBundleId,
           targetBundleId: self.targetBundleId, publicKeyBase64: handshake.publicKeyBase64)
         let bytes = try JSONEncoder().encode(config)
         guard bytes.count <= 96 * 1024 else { throw IOSPhonePairingError.tooLarge }

@@ -99,6 +99,25 @@ final class IOSPhonePairingStoreTests: XCTestCase {
     XCTAssertTrue(try recordsEqual(IOSPhonePairingRecord.normalized(canonical), canonical))
   }
 
+  func testNormalizationDerivesIdentifierWhenTheRecordHasNone() throws {
+    // pymobiledevice3's 527-byte record: no identifier, the IRK under
+    // peer_alt_irk, plus a remote unlock host key we drop.
+    let key = Curve25519.Signing.PrivateKey()
+    let fields: [String: Any] = [
+      "private_key": key.rawRepresentation,
+      "public_key": key.publicKey.rawRepresentation,
+      "peer_alt_irk": Data(repeating: 7, count: 16),
+      "remote_unlock_host_key": Data(repeating: 9, count: 32).base64EncodedString(),
+    ]
+    let input = try PropertyListSerialization.data(fromPropertyList: fields, format: .xml, options: 0)
+    let canonical = try IOSPhonePairingRecord.normalized(input)
+    let decoded = try XCTUnwrap(PropertyListSerialization.propertyList(from: canonical, options: [], format: nil) as? [String: Any])
+    let derived = key.publicKey.rawRepresentation.prefix(16).map { String(format: "%02x", $0) }.joined()
+    XCTAssertEqual(decoded["identifier"] as? String, derived)
+    XCTAssertEqual(Set(decoded.keys), Set(["private_key", "public_key", "identifier", "alt_irk"]))
+    XCTAssertEqual((decoded["alt_irk"] as? Data)?.count, 16)
+  }
+
   func testMalformedRecordsCannotChangeAnExistingStore() throws {
     let valid = try record()
     let expected = try IOSPhonePairingRecord.normalized(valid)
